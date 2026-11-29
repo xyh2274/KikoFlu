@@ -63,9 +63,11 @@ void main() {
 
   group('sanitizeLogMessage - 认证头', () {
     test('Bearer 被完整遮蔽', () {
+      // 加了 HTTP 头整行规则后，输出由 `*** ***`（键值对遮 Bearer + scheme 遮
+      // token 的叠加产物）简化为单个占位符 —— 整行吃掉，遮蔽更彻底。
       expect(
         sanitizeLogMessage('Authorization: Bearer eyJ0eXAiOiJKV1Q'),
-        'Authorization: $kMaskedValue $kMaskedValue',
+        'Authorization: $kMaskedValue',
       );
     });
 
@@ -80,6 +82,56 @@ void main() {
     test('回归：Authorization: Bearer xxx 不能只遮蔽 Bearer', () {
       final out = sanitizeLogMessage('Authorization: Bearer abcdefgh');
       expect(out, isNot(contains('abcdefgh')));
+    });
+  });
+
+  group('sanitizeLogMessage - 多值头与续行（摘取上游 PR #103 的缺口）', () {
+    // 回归：值里排除分号是为了不误吃 URL 参数，但 Cookie 正是用分号分隔
+    // 多个键值 —— 只遮第一段会让 session 等后续凭据全部明文留在日志里。
+    test('Cookie 里分号分隔的每一段都要遮蔽', () {
+      final out = sanitizeLogMessage(
+        'Cookie: cf_clearance=abc; session=SECRET2; uid=42',
+      );
+      expect(out, isNot(contains('cf_clearance')));
+      expect(out, isNot(contains('SECRET2')));
+      expect(out, isNot(contains('42')));
+      expect(out, 'Cookie: $kMaskedValue');
+    });
+
+    // 回归：LogInterceptor 把多条 Set-Cookie 用 \r\n\t 拼在同一条日志里，
+    // 只遮首行会让第二、第三条的凭据全部漏出去。
+    test('同名响应头的 \\r\\n\\t 续行要一起遮蔽', () {
+      final out = sanitizeLogMessage(
+        'set-cookie: a=1; Path=/\n\tb=2; Path=/\n\tc=3',
+      );
+      expect(out, isNot(contains('b=2')));
+      expect(out, isNot(contains('c=3')));
+      expect(out, 'set-cookie: $kMaskedValue');
+    });
+
+    test('Map 形态的头不吞掉右花括号', () {
+      final out = sanitizeLogMessage('{Cookie: a=1; session=b}');
+      expect(out, isNot(contains('session=b')));
+      expect(out, endsWith('}'));
+    });
+  });
+
+  group('sanitizeLogMessage - 状态行不过度脱敏', () {
+    // 回归：`token: exists (120 chars)` 这类状态行不含凭据，
+    // 遮掉会让排查时看不出"到底配没配 token"。
+    test('exists / empty / null 保持原样', () {
+      expect(
+        sanitizeLogMessage('token: exists (120 chars)'),
+        'token: exists (120 chars)',
+      );
+      expect(sanitizeLogMessage('token: empty'), 'token: empty');
+      expect(sanitizeLogMessage('Stored token: null'), 'Stored token: null');
+    });
+
+    // 但真正以这些词开头的值仍必须遮蔽（`\b` 保证不是整词就不放过）
+    test('null 后面还有内容时仍然遮蔽', () {
+      final out = sanitizeLogMessage('token: nullabc123');
+      expect(out, isNot(contains('nullabc123')));
     });
   });
 
