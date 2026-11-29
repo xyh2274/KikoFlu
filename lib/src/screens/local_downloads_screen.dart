@@ -17,6 +17,7 @@ import '../services/storage_service.dart';
 import '../utils/string_utils.dart';
 import '../utils/snackbar_util.dart';
 import '../utils/scroll_optimization.dart';
+import '../utils/work_search_matcher.dart';
 import '../providers/auth_provider.dart';
 import '../providers/work_card_display_provider.dart';
 import '../utils/responsive_grid_helper.dart';
@@ -435,34 +436,28 @@ class _LocalDownloadsScreenState extends ConsumerState<LocalDownloadsScreen>
   }
 
   // 过滤作品（根据搜索关键词）
+  //
+  // 匹配字段见 [WorkSearchMatcher]：RJ 号 / 纯数字 ID / 标题（含翻译前原标题）
+  // / 标签（含当前语言译名）/ 声优 / 社团名。
+  // 旧实现只匹配「标题 / RJ 号 / 数字」三个字段，既搜不了标签，
+  // 又对"磁盘目录存在但无完成任务记录"的作品整个跳过标题分支，
+  // 导致这类作品用标题完全搜不出来。
   Map<int, List<DownloadTask>> _filterTasks(
       Map<int, List<DownloadTask>> groupedTasks) {
-    if (_searchQuery.isEmpty) return groupedTasks;
+    if (_searchQuery.trim().isEmpty) return groupedTasks;
 
-    final query = _searchQuery.toLowerCase();
+    final locale = Localizations.localeOf(context);
     return Map.fromEntries(
       groupedTasks.entries.where((entry) {
         final workId = entry.key;
         final tasks = entry.value;
-        final rjCode = formatRJCode(workId);
-
-        // 无任务记录的作品（仅磁盘目录），用 RJ 号匹配
-        if (tasks.isEmpty) {
-          if (rjCode.toLowerCase().contains(query)) return true;
-          if (workId.toString().contains(query)) return true;
-          return false;
-        }
-
-        final firstTask = tasks.first;
-
-        // 匹配作品标题
-        if (firstTask.workTitle.toLowerCase().contains(query)) return true;
-
-        // 匹配 RJ 号（workId）
-        if (rjCode.toLowerCase().contains(query)) return true;
-        if (workId.toString().contains(query)) return true;
-
-        return false;
+        final searchText = WorkSearchMatcher.buildSearchText(
+          workId: workId,
+          taskTitle: tasks.isEmpty ? null : tasks.first.workTitle,
+          metadata: _metadataForWork(workId, groupedTasks),
+          locale: locale,
+        );
+        return WorkSearchMatcher.matches(searchText, _searchQuery);
       }),
     );
   }
